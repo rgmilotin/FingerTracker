@@ -2,7 +2,9 @@
 
 Run (or debug) this file: it opens the webcam in a window, tracks up to two
 hands, draws the hand skeleton, and shows which fingers are up on each hand.
-Press one of the EXIT_KEYS (or close the window) to stop.
+Show a peace sign (index + middle up) and a peace symbol is overlaid on the
+image (see the PEACE_* settings). Press one of the EXIT_KEYS (or close the
+window) to stop.
 
 Uses the MediaPipe Tasks API (mediapipe >= 0.10.30 / 1.x no longer ships the
 old ``mp.solutions`` API).
@@ -16,6 +18,7 @@ from pathlib import Path
 
 import cv2
 import mediapipe as mp
+import numpy as np
 from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python import vision
 
@@ -44,6 +47,16 @@ MODEL_URL = (
     "hand_landmarker/float16/latest/hand_landmarker.task"
 )
 
+# Peace-sign effect: when a hand shows index + middle up (ring + pinky down),
+# the peace symbol is blended onto the camera image.
+# The PNG is made once from FunctionsTest/peace.jpg by FunctionsTest/make_cutout.py
+# (rembg, Python 3.12); here it is only loaded, so no rembg is needed at runtime.
+PEACE_ENABLED = True
+PEACE_IMAGE_PATH = Path(__file__).with_name("FunctionsTest") / "peace_cutout.png"
+PEACE_FOLLOW_HAND = True   # True: on the hand; False: big, centred on the screen
+PEACE_SCALE = 3.0          # symbol size relative to the palm length (follow-hand mode)
+PEACE_HOLD_FRAMES = 5      # keep showing it this many frames after the sign is lost
+
 KEY_CODES = {
     "esc": 27,
     "escape": 27,
@@ -60,6 +73,7 @@ FINGER_SHORT = ["T", "I", "M", "R", "P"]
 # Landmark indices (see MediaPipe hand landmark diagram)
 WRIST = 0
 THUMB_IP, THUMB_TIP = 3, 4
+MIDDLE_MCP = 9
 PINKY_MCP = 17
 FINGER_TIP_PIP = [(8, 6), (12, 10), (16, 14), (20, 18)]  # index..pinky
 
@@ -129,6 +143,48 @@ def finger_states(points) -> list[bool]:
         for tip, pip in FINGER_TIP_PIP
     ]
     return [thumb_up, *others]
+
+
+def is_peace_sign(states) -> bool:
+    """Index and middle up, ring and pinky down. The thumb is ignored."""
+    _, index, middle, ring, pinky = states
+    return index and middle and not ring and not pinky
+
+
+def load_overlay(path: Path):
+    """Load a BGRA PNG (transparent background). Returns None if it is missing."""
+    image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if image is None or image.ndim != 3 or image.shape[2] != 4:
+        print(f"Peace overlay disabled: {path} not found or has no alpha channel.\n"
+              "Create it once with:  FunctionsTest\\.venv\\Scripts\\python.exe "
+              "FunctionsTest\\make_cutout.py")
+        return None
+    return image
+
+
+def overlay_rgba(frame, rgba, cx: float, cy: float, size: float) -> None:
+    """Alpha-blend `rgba` onto `frame`, centred at (cx, cy), `size` px tall.
+
+    Same maths as Image.py: out = alpha * fg + (1 - alpha) * bg. Parts that
+    fall outside the frame are clipped.
+    """
+    h0, w0 = rgba.shape[:2]
+    h = max(int(size), 1)
+    w = max(int(size * w0 / h0), 1)
+    fg = cv2.resize(rgba, (w, h), interpolation=cv2.INTER_AREA if h < h0 else cv2.INTER_LINEAR)
+
+    x1, y1 = int(cx - w / 2), int(cy - h / 2)
+    fx1, fy1 = max(x1, 0), max(y1, 0)
+    fx2, fy2 = min(x1 + w, frame.shape[1]), min(y1 + h, frame.shape[0])
+    if fx1 >= fx2 or fy1 >= fy2:
+        return
+
+    crop = fg[fy1 - y1:fy2 - y1, fx1 - x1:fx2 - x1]
+    alpha = crop[:, :, 3].astype(np.float32) / 255.0
+    color = np.ascontiguousarray(crop[:, :, :3])
+    roi = np.ascontiguousarray(frame[fy1:fy2, fx1:fx2])
+    # blendLinear does the per-pixel weighted sum in C++ (~15x faster than numpy).
+    frame[fy1:fy2, fx1:fx2] = cv2.blendLinear(color, roi, alpha, 1.0 - alpha)
 
 
 def draw_hand(frame, points, color) -> None:
@@ -203,6 +259,10 @@ def main() -> None:
     cv2.resizeWindow(WINDOW_NAME, width, height)
     print(f"Camera running ({width}x{height}). Press {exit_hint} in the window to quit.")
 
+    peace_img = load_overlay(PEACE_IMAGE_PATH) if PEACE_ENABLED else None
+    peace_spots = []      # (cx, cy, size) of each symbol from the last frame it was seen
+    peace_missing = 0     # frames since the peace sign was last seen
+
     start = time.monotonic()
     last_ts = -1
     last_total = None
@@ -229,6 +289,7 @@ def main() -> None:
 
                 total = 0
                 hands_info = []
+                hands = []
                 for landmarks, handedness in zip(result.hand_landmarks, result.handedness):
                     label = handedness[0].category_name  # "Left" / "Right"
                     # MediaPipe assumes a mirrored image; SWAP_LEFT_RIGHT flips it back.
@@ -238,6 +299,30 @@ def main() -> None:
 
                     points = to_pixels(landmarks, width, height)
                     states = finger_states(points)
+                    hands.append((label, color, points, states))
+
+                # Peace sign overlay: drawn first so the skeleton and text stay on top.
+                if peace_img is not None:
+                    spots = []
+                    for _, _, points, states in hands:
+                        if not is_peace_sign(states):
+                            continue
+                        if PEACE_FOLLOW_HAND:
+                            (wx, wy), (mx, my) = points[WRIST], points[MIDDLE_MCP]
+                            palm = math.dist((wx, wy), (mx, my))
+                            spots.append(((wx + mx) / 2, (wy + my) / 2, palm * PEACE_SCALE))
+                        else:
+                            spots = [(width / 2, height / 2, height * 0.9)]
+                            break
+                    if spots:
+                        peace_spots, peace_missing = spots, 0
+                    else:
+                        peace_missing += 1
+                    if peace_missing <= PEACE_HOLD_FRAMES:
+                        for cx, cy, size in peace_spots:
+                            overlay_rgba(frame, peace_img, cx, cy, size)
+
+                for label, color, points, states in hands:
                     count = sum(states)
                     total += count
                     hands_info.append((label, states, color))
