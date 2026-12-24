@@ -1,4 +1,5 @@
 import math
+import time
 from pathlib import Path
 
 import cv2
@@ -11,6 +12,23 @@ WINDOW = "Finger Counting"
 # Peace symbol with a transparent background, already cut out with rembg.
 PEACE_PATH = Path(__file__).parent / "FingerTracker" / "FunctionsTest" / "peace_cutout.png"
 peace = cv2.imread(str(PEACE_PATH), cv2.IMREAD_UNCHANGED)
+
+# Spider-Man GIF: all its frames are loaded once, before the camera starts.
+GIF_PATH = Path(__file__).parent / "FingerTracker" / "FunctionsTest" / "spiderman2.gif"
+GIF_SIZE = 200           # width and height on the screen, in pixels
+GIF_FRAME_TIME = 0.067   # seconds per GIF frame (smaller = faster)
+GIF_LOOPS = 2            # how many times it plays per sign
+GIF_FADE = 1.0           # seconds it takes to fade away at the end
+gif = cv2.VideoCapture(str(GIF_PATH))
+gif_frames = []
+while True:
+    ret, gif_frame = gif.read()
+    if not ret:
+        break
+    gif_frames.append(cv2.resize(gif_frame, (GIF_SIZE, GIF_SIZE)))
+gif.release()
+gif_start = None         # time the GIF started, None = not playing
+spider_before = False    # was the sign already shown in the previous frame?
 
 mp_hands = mp.solutions.hands
 mp_draw = mp.solutions.drawing_utils
@@ -50,6 +68,7 @@ while True:
     results = hands.process(frame_rgb)
 
     total_fingers = 0
+    spider_sign = False
 
     if results.multi_hand_landmarks:
         for row, (hand_landmarks, handedness) in enumerate(zip(results.multi_hand_landmarks, results.multi_handedness)):
@@ -85,6 +104,10 @@ while True:
                 alpha = symbol[:, :, 3].astype("float32") / 255
                 frame = cv2.blendLinear(symbol[:, :, :3], frame, alpha, 1 - alpha)
 
+            # Spider-Man sign (thumb + index + pinky up, middle + ring down).
+            if finger_count == [1, 1, 0, 0, 1]:
+                spider_sign = True
+
             mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
             cv2.putText(
                 frame, f"{label} {count}", (wx - 70, wy + 40),
@@ -99,6 +122,25 @@ while True:
                 cv2.rectangle(frame, (x, y), (x + 34, y + 34), box_color, cv2.FILLED)
                 cv2.putText(frame, letter, (x + 9, y + 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
             cv2.putText(frame, label, (215, y + 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 255), 2)
+
+    # The sign only starts the GIF. Holding it does not restart the GIF.
+    if spider_sign and not spider_before and gif_start is None:
+        gif_start = time.monotonic()
+    spider_before = spider_sign
+
+    # Draw ONE GIF frame per camera frame, so the live video never stops.
+    if gif_start is not None:
+        elapsed = time.monotonic() - gif_start
+        last = GIF_LOOPS * len(gif_frames) - 1
+        time_left = (last + 1) * GIF_FRAME_TIME + GIF_FADE - elapsed
+        if time_left > 0:
+            gif_frame = gif_frames[min(int(elapsed / GIF_FRAME_TIME), last) % len(gif_frames)]
+            visible = min(time_left / GIF_FADE, 1)  # 1 while playing, then down to 0
+            x, y = width - GIF_SIZE - 20, height - GIF_SIZE - 20  # bottom right
+            area = frame[y:y + GIF_SIZE, x:x + GIF_SIZE]
+            area[:] = cv2.addWeighted(gif_frame, visible, area, 1 - visible, 0)
+        else:
+            gif_start = None
 
     cv2.putText(
         frame, f"Fingers: {total_fingers}", (10, 50),
