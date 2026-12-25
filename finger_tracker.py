@@ -1,8 +1,10 @@
 import math
+import subprocess
 import time
 from pathlib import Path
 
 import cv2
+import imageio_ffmpeg
 import mediapipe as mp
 import numpy as np
 import pygame
@@ -35,7 +37,9 @@ spider_before = False    # was the sign already shown in the previous frame?
 ROCK_HOLD = 5
 rock_start = math.inf    # time the sign went up, inf = already played
 pygame.mixer.init()
-pygame.mixer.music.load(str(Path(__file__).parent / "Metallica-D4C-short.mp3"))
+SONG = str(Path(__file__).parent / "Metallica-D4C-short.mp3")
+pygame.mixer.music.load(SONG)
+song_starts = []         # when the song started, in seconds from the start of the video
 
 # Drawing mode: press a button by pointing at it with index + middle.
 BAR = 60                 # height of the button bar, in pixels
@@ -46,6 +50,21 @@ draw_pressed = 0         # last time a finger was on the Draw button
 drawcolor = (255, 0, 0)
 thickness = 15
 pen = None               # where the line continues from, None = pen is up
+
+# Gesture legend in the bottom left corner: one list for each mode.
+SIGNS_LEGEND = ["Gesture Legend (L = hide)",
+                "Peace Sign (Index + Middle) - Peace Image",
+                "Spider-Man Sign (Thumb + Index + Pinky) - Spider-Man GIF",
+                "Rock Sign (Index + Pinky for 5 seconds) - D4C by Metallica",
+                "Draw Mode - Index + Middle over the Draw button"]
+DRAW_LEGEND = ["Gesture Legend (L = hide)",
+               "Draw - Index up",
+               "Lift the marker - All 5 fingers up",
+               "Choose color or eraser - Index + Middle over it",
+               "Change thickness - Thumb + Index (+ Pinky to save it)",
+               "Clear the drawing - Fist or C key",
+               "Exit Draw Mode - Index + Middle over the Draw button"]
+show_legend = True
 
 mp_hands = mp.solutions.hands
 mp_draw = mp.solutions.drawing_utils
@@ -73,9 +92,11 @@ output = cv2.VideoWriter(
 cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
 cv2.resizeWindow(WINDOW, width, height)
 fullscreen = False
-print("Press F for fullscreen, C to clear the drawing, Q or ESC to quit.")
+print("Press F for fullscreen, C to clear the drawing, L for the legend, Q or ESC to quit.")
 
 frame_count = 0
+saved_frames = 0
+video_start = time.monotonic()
 
 while True:
     ret, frame = video.read()
@@ -201,6 +222,7 @@ while True:
         rock_start = time.monotonic()
     elif time.monotonic() - rock_start >= ROCK_HOLD and not pygame.mixer.music.get_busy():
         pygame.mixer.music.play()
+        song_starts.append(time.monotonic() - video_start)
         rock_start = math.inf
 
     # Draw ONE GIF frame per camera frame, so the live video never stops.
@@ -222,7 +244,17 @@ while True:
         cv2.FONT_HERSHEY_SIMPLEX, 1.8, (0, 255, 0), 4
     )
 
-    output.write(frame)
+    if show_legend:
+        legend = DRAW_LEGEND if drawing else SIGNS_LEGEND
+        top = height - 30 * len(legend) - 15
+        frame[top:, :630] //= 3  # darken the corner so the text is readable
+        for i, line in enumerate(legend):
+            cv2.putText(frame, line, (15, top + 30 + i * 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+
+    # Normal speed: repeat the frame until the video is as long as the real time.
+    while saved_frames < (time.monotonic() - video_start) * fps:
+        output.write(frame)
+        saved_frames += 1
     print(f"Frame {frame_count}: Total Fingers Detected: {total_fingers}")
 
     # Scale the picture to the window, with black bars so it is never stretched.
@@ -242,6 +274,8 @@ while True:
                               cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
     if key == ord("c"):
         imgCanvas[:] = 0
+    if key == ord("l"):
+        show_legend = not show_legend
     # Quit with Q, ESC (27) or the window's X button.
     if key in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
         break
@@ -251,5 +285,17 @@ video.release()
 output.release()
 pygame.mixer.quit()
 cv2.destroyAllWindows()
+
+# OpenCV saves only the picture, so FFmpeg adds the song at each moment it was played.
+if song_starts:
+    songs = "".join(f"[1:a]adelay={int(start * 1000)}:all=1[s{i}];" for i, start in enumerate(song_starts))
+    names = "".join(f"[s{i}]" for i in range(len(song_starts)))
+    subprocess.run([
+        imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-i", "output.mp4", "-i", SONG,
+        "-filter_complex", f"{songs}{names}amix={len(song_starts)}:normalize=0[song]",
+        "-map", "0:v", "-map", "[song]", "-c:v", "copy", "-t", str(saved_frames / fps), "output_sound.mp4",
+    ], check=True)
+    Path("output_sound.mp4").replace("output.mp4")
+
 print("Processing complete. Output video saved as 'output.mp4'.")
 
