@@ -16,7 +16,7 @@ peace = cv2.imread(str(PEACE_PATH), cv2.IMREAD_UNCHANGED)
 
 # Spider-Man GIF: all its frames are loaded once, before the camera starts.
 GIF_PATH = Path(__file__).parent / "FingerTracker" / "FunctionsTest" / "spiderman2.gif"
-GIF_SIZE = 200           # width and height on the screen, in pixels
+GIF_SIZE = 300           # width and height on the screen, in pixels
 GIF_FRAME_TIME = 0.067   # seconds per GIF frame (smaller = faster)
 GIF_LOOPS = 2            # how many times it plays per sign
 GIF_FADE = 1.0           # seconds it takes to fade away at the end
@@ -37,6 +37,16 @@ rock_start = math.inf    # time the sign went up, inf = already played
 pygame.mixer.init()
 pygame.mixer.music.load(str(Path(__file__).parent / "Metallica-D4C-short.mp3"))
 
+# Drawing mode: press a button by pointing at it with index + middle.
+BAR = 60                 # height of the button bar, in pixels
+BUTTONS = [("Blue", (255, 0, 0)), ("Pink", (95, 0, 189)), ("Yellow", (0, 255, 255)),
+           ("Eraser", (0, 0, 0)), ("Draw", (0, 200, 0))]
+drawing = False
+draw_pressed = 0         # last time a finger was on the Draw button
+drawcolor = (255, 0, 0)
+thickness = 15
+pen = None               # where the line continues from, None = pen is up
+
 mp_hands = mp.solutions.hands
 mp_draw = mp.solutions.drawing_utils
 hands = mp_hands.Hands(
@@ -44,10 +54,13 @@ hands = mp_hands.Hands(
 )
 
 video = cv2.VideoCapture(0)
+video.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+video.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
 
 fps = int(video.get(cv2.CAP_PROP_FPS))
 width = int(video.get(cv2.CAP_PROP_FRAME_WIDTH))
 height = int(video.get(cv2.CAP_PROP_FRAME_HEIGHT))
+imgCanvas = np.zeros((height, width, 3), np.uint8)  # the drawing, black = empty
 
 output = cv2.VideoWriter(
     "output.mp4",
@@ -60,7 +73,7 @@ output = cv2.VideoWriter(
 cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
 cv2.resizeWindow(WINDOW, width, height)
 fullscreen = False
-print("Press F for fullscreen, Q or ESC to quit.")
+print("Press F for fullscreen, C to clear the drawing, Q or ESC to quit.")
 
 frame_count = 0
 
@@ -77,6 +90,19 @@ while True:
     total_fingers = 0
     spider_sign = False
     rock_sign = False
+    pen_before, pen = pen, None
+
+    # Put the drawing on the video (black is skipped), then the button bar on top.
+    frame = cv2.copyTo(imgCanvas, cv2.cvtColor(imgCanvas, cv2.COLOR_BGR2GRAY), frame)
+    frame[:BAR] = 50
+    for i, (name, color) in enumerate(BUTTONS):
+        x = i * width // len(BUTTONS)
+        if name == "Draw" and not drawing:
+            color = (60, 60, 200)
+        cv2.rectangle(frame, (x + 20, 12), (x + 56, 48), color, cv2.FILLED)
+        if drawing and color == drawcolor:
+            cv2.rectangle(frame, (x + 20, 12), (x + 56, 48), (255, 255, 255), 3)
+        cv2.putText(frame, name, (x + 70, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
 
     if results.multi_hand_landmarks:
         for row, (hand_landmarks, handedness) in enumerate(zip(results.multi_hand_landmarks, results.multi_handedness)):
@@ -94,6 +120,36 @@ while True:
 
             for tip, pip in [(8, 6), (12, 10), (16, 14), (20, 18)]:
                 finger_count.append(1 if landmarks[tip].y < landmarks[pip].y else 0)
+
+            # Index + middle up inside the bar = press the button under the index finger.
+            x1, y1 = int(landmarks[8].x * width), int(landmarks[8].y * height)
+            if finger_count[1:] == [1, 1, 0, 0] and y1 < BAR and 0 <= x1 < width:
+                name, color = BUTTONS[x1 * len(BUTTONS) // width]
+                if name == "Draw":
+                    # Switch once per press: the finger must leave for 1 second first.
+                    if time.monotonic() - draw_pressed > 1:
+                        drawing = not drawing
+                    draw_pressed = time.monotonic()
+                elif drawing:
+                    drawcolor = color
+                continue
+
+            # While drawing, "continue" skips all the counting and signs below.
+            if drawing:
+                if finger_count == [0, 1, 0, 0, 0]:  # index = draw
+                    pen = (x1, y1)
+                    cv2.line(imgCanvas, pen_before or pen, pen, drawcolor, thickness)
+                    cv2.circle(frame, pen, thickness // 2, drawcolor, cv2.FILLED)
+                elif finger_count[:4] == [1, 1, 0, 0]:  # thumb + index = brush size, pinky saves it
+                    x2, y2 = int(landmarks[4].x * width), int(landmarks[4].y * height)
+                    size = max(int(math.dist((x1, y1), (x2, y2)) / 3), 1)
+                    if finger_count[4]:
+                        thickness = size
+                    cv2.circle(frame, ((x1 + x2) // 2, (y1 + y2) // 2), size // 2, drawcolor,
+                               cv2.FILLED if finger_count[4] else 2)
+                elif finger_count == [0, 0, 0, 0, 0]:  # fist = clear
+                    imgCanvas[:] = 0
+                continue
 
             count = sum(finger_count)
             total_fingers += count
@@ -122,18 +178,18 @@ while True:
 
             mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
             cv2.putText(
-                frame, f"{label} {count}", (wx - 70, wy + 40),
-                cv2.FONT_HERSHEY_COMPLEX, 1.5, (255, 0, 255), 3
+                frame, f"{label} {count}", (wx - 105, wy + 60),
+                cv2.FONT_HERSHEY_COMPLEX, 2.2, (255, 0, 255), 4
             )
 
             # T I M R P panel: green = finger up, red = down. One row per hand.
-            y = 70 + row * 45
+            y = BAR + 95 + row * 67
             for i, letter in enumerate("TIMRP"):
-                x = 10 + i * 40
+                x = 15 + i * 60
                 box_color = (0, 200, 0) if finger_count[i] else (60, 60, 200)
-                cv2.rectangle(frame, (x, y), (x + 34, y + 34), box_color, cv2.FILLED)
-                cv2.putText(frame, letter, (x + 9, y + 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-            cv2.putText(frame, label, (215, y + 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 255), 2)
+                cv2.rectangle(frame, (x, y), (x + 51, y + 51), box_color, cv2.FILLED)
+                cv2.putText(frame, letter, (x + 14, y + 37), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 3)
+            cv2.putText(frame, label, (322, y + 37), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 0, 255), 3)
 
     # The sign only starts the GIF. Holding it does not restart the GIF.
     if spider_sign and not spider_before and gif_start is None:
@@ -162,8 +218,8 @@ while True:
             gif_start = None
 
     cv2.putText(
-        frame, f"Fingers: {total_fingers}", (10, 50),
-        cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 0), 3
+        frame, "Drawing" if drawing else f"Fingers: {total_fingers}", (15, BAR + 70),
+        cv2.FONT_HERSHEY_SIMPLEX, 1.8, (0, 255, 0), 4
     )
 
     output.write(frame)
@@ -184,6 +240,8 @@ while True:
         fullscreen = not fullscreen
         cv2.setWindowProperty(WINDOW, cv2.WND_PROP_FULLSCREEN,
                               cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
+    if key == ord("c"):
+        imgCanvas[:] = 0
     # Quit with Q, ESC (27) or the window's X button.
     if key in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
         break
