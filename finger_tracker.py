@@ -5,6 +5,7 @@ from pathlib import Path
 import cv2
 import mediapipe as mp
 import numpy as np
+import pygame
 
 SWAP_HANDS = False  # set to True if Left and Right come out reversed
 WINDOW = "Finger Counting"
@@ -29,6 +30,12 @@ while True:
 gif.release()
 gif_start = None         # time the GIF started, None = not playing
 spider_before = False    # was the sign already shown in the previous frame?
+
+# Rock song: starts after holding the rock sign for ROCK_HOLD seconds.
+ROCK_HOLD = 5
+rock_start = math.inf    # time the sign went up, inf = already played
+pygame.mixer.init()
+pygame.mixer.music.load(str(Path(__file__).parent / "Metallica-D4C-short.mp3"))
 
 mp_hands = mp.solutions.hands
 mp_draw = mp.solutions.drawing_utils
@@ -69,6 +76,7 @@ while True:
 
     total_fingers = 0
     spider_sign = False
+    rock_sign = False
 
     if results.multi_hand_landmarks:
         for row, (hand_landmarks, handedness) in enumerate(zip(results.multi_hand_landmarks, results.multi_handedness)):
@@ -108,6 +116,10 @@ while True:
             if finger_count == [1, 1, 0, 0, 1]:
                 spider_sign = True
 
+            # Rock sign (index + pinky up, thumb + middle + ring down).
+            if finger_count == [0, 1, 0, 0, 1]:
+                rock_sign = True
+
             mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
             cv2.putText(
                 frame, f"{label} {count}", (wx - 70, wy + 40),
@@ -127,6 +139,13 @@ while True:
     if spider_sign and not spider_before and gif_start is None:
         gif_start = time.monotonic()
     spider_before = spider_sign
+
+    # play() runs in the background. The song plays once until the sign is released.
+    if not rock_sign:
+        rock_start = time.monotonic()
+    elif time.monotonic() - rock_start >= ROCK_HOLD and not pygame.mixer.music.get_busy():
+        pygame.mixer.music.play()
+        rock_start = math.inf
 
     # Draw ONE GIF frame per camera frame, so the live video never stops.
     if gif_start is not None:
@@ -172,6 +191,7 @@ while True:
 hands.close()
 video.release()
 output.release()
+pygame.mixer.quit()
 cv2.destroyAllWindows()
 print("Processing complete. Output video saved as 'output.mp4'.")
 
