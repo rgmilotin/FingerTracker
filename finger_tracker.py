@@ -11,13 +11,14 @@ import pygame
 
 SWAP_HANDS = False  # set to True if Left and Right come out reversed
 WINDOW = "Finger Counting"
+ASSETS = Path(__file__).parent / "assets"  # the image, the GIF and the song
 
 # Peace symbol with a transparent background, already cut out with rembg.
-PEACE_PATH = Path(__file__).parent / "FingerTracker" / "FunctionsTest" / "peace_cutout.png"
+PEACE_PATH = ASSETS / "peace_cutout.png"
 peace = cv2.imread(str(PEACE_PATH), cv2.IMREAD_UNCHANGED)
 
 # Spider-Man GIF: all its frames are loaded once, before the camera starts.
-GIF_PATH = Path(__file__).parent / "FingerTracker" / "FunctionsTest" / "spiderman2.gif"
+GIF_PATH = ASSETS / "spiderman.gif"
 GIF_SIZE = 300           # width and height on the screen, in pixels
 GIF_FRAME_TIME = 0.067   # seconds per GIF frame (smaller = faster)
 GIF_LOOPS = 2            # how many times it plays per sign
@@ -37,7 +38,7 @@ spider_before = False    # was the sign already shown in the previous frame?
 ROCK_HOLD = 5
 rock_start = math.inf    # time the sign went up, inf = already played
 pygame.mixer.init()
-SONG = str(Path(__file__).parent / "Metallica-D4C-short.mp3")
+SONG = str(ASSETS / "Metallica-D4C-short.mp3")
 pygame.mixer.music.load(SONG)
 song_starts = []         # when the song started, in seconds from the start of the video
 

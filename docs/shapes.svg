@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 222" role="img" aria-label="How much of its box each shape fills: rectangle 100 percent, circle 79 percent, triangle 50 percent">
+<title>How much of its box each shape fills: rectangle 100 percent, circle 79 percent, triangle 50 percent</title>
+<rect x="0" y="0" width="720" height="222" rx="16" fill="#161b22" />
+<g transform="translate(55 30)"><rect x="0" y="0" width="150" height="110" fill="#2ecc71"/><rect width="150" height="110" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="8 6"/></g>
+<text x="130" y="176" font-size="19" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif">Rectangle</text>
+<text x="130" y="200" font-size="16" fill="#aab4c4" font-weight="400" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif">fills 100%</text>
+<g transform="translate(285 30)"><ellipse cx="75" cy="55" rx="75" ry="55" fill="#2ecc71"/><rect width="150" height="110" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="8 6"/></g>
+<text x="360" y="176" font-size="19" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif">Circle</text>
+<text x="360" y="200" font-size="16" fill="#aab4c4" font-weight="400" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif">fills 79%</text>
+<g transform="translate(515 30)"><polygon points="75,0 150,110 0,110" fill="#2ecc71"/><rect width="150" height="110" fill="none" stroke="#fff" stroke-width="3" stroke-dasharray="8 6"/></g>
+<text x="590" y="176" font-size="19" fill="#ffffff" font-weight="700" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif">Triangle</text>
+<text x="590" y="200" font-size="16" fill="#aab4c4" font-weight="400" text-anchor="middle" font-family="Segoe UI, Helvetica, Arial, sans-serif">fills 50%</text>
+</svg>

@@ -9,15 +9,6 @@
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": []
-    },
-    {
-      "name": "Finger Tracker (quit with Q, record output.mp4)",
-      "type": "debugpy",
-      "request": "launch",
-      "program": "${workspaceFolder}/finger_tracker.py",
-      "cwd": "${workspaceFolder}",
-      "console": "integratedTerminal",
-      "args": ["--exit-key", "q", "--record", "output.mp4"]
     }
   ]
 }

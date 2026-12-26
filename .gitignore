@@ -1,0 +1,8 @@
+# Python environment and caches
+.venv/
+.venv-cutout/
+__pycache__/
+
+# Videos recorded by the program
+output.mp4
+output_sound.mp4
