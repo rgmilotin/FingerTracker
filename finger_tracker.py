@@ -51,12 +51,29 @@ drawcolor = (255, 0, 0)
 thickness = 15
 pen = None               # where the line continues from, None = pen is up
 
+# Filters mode: draw a shape and it becomes a "lens" that filters the live video.
+SEPIA = np.float32([[0.13, 0.53, 0.27], [0.17, 0.69, 0.35], [0.19, 0.77, 0.39]])
+FILTERS = {"B&W": lambda f: cv2.cvtColor(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR),
+           "Sepia": lambda f: cv2.transform(f, SEPIA),
+           "Negative": cv2.bitwise_not,
+           "Thermal": lambda f: cv2.applyColorMap(f, cv2.COLORMAP_JET)}
+MENU = ["Filters", *FILTERS]  # the buttons on the right, each as tall as the bar
+MENU_WIDTH = 180
+filtering = False
+filters_start = 0        # time the finger reached the Filters button, inf = already pressed
+lens = None              # corner points of the lens, None = no lens
+lens_filter = "B&W"
+path = []                # the shape while it is being drawn
+path_time = 0            # last time a point was added to it
+grip = None              # the 2 points that hold the lens, None = not held
+
 # Gesture legend in the bottom left corner: one list for each mode.
 SIGNS_LEGEND = ["Gesture Legend (L = hide)",
                 "Peace Sign (Index + Middle) - Peace Image",
                 "Spider-Man Sign (Thumb + Index + Pinky) - Spider-Man GIF",
                 "Rock Sign (Index + Pinky for 5 seconds) - D4C by Metallica",
-                "Draw Mode - Index + Middle over the Draw button"]
+                "Draw Mode - Index + Middle over the Draw button",
+                "Filters Mode - Index + Middle on Filters for half a second"]
 DRAW_LEGEND = ["Gesture Legend (L = hide)",
                "Draw - Index up",
                "Lift the marker - All 5 fingers up",
@@ -64,6 +81,15 @@ DRAW_LEGEND = ["Gesture Legend (L = hide)",
                "Change thickness - Thumb + Index (+ Pinky to save it)",
                "Clear the drawing - Fist or C key",
                "Exit Draw Mode - Index + Middle over the Draw button"]
+FILTER_LEGEND = ["Gesture Legend (L = hide)",
+                 "Draw a circle, rectangle or triangle - Index up",
+                 "Finish the shape - Open your hand",
+                 "Choose filter - Index + Middle over it",
+                 "Move - Close your fist and drag",
+                 "Resize and rotate - Thumb + Index",
+                 "Stretch - Point with both Index fingers",
+                 "Remove - C key",
+                 "Exit Filters Mode - Index + Middle on Filters"]
 show_legend = True
 
 mp_hands = mp.solutions.hands
@@ -92,7 +118,7 @@ output = cv2.VideoWriter(
 cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
 cv2.resizeWindow(WINDOW, width, height)
 fullscreen = False
-print("Press F for fullscreen, C to clear the drawing, L for the legend, Q or ESC to quit.")
+print("Press F for fullscreen, C to clear the drawing and the lens, L for the legend, Q or ESC to quit.")
 
 frame_count = 0
 saved_frames = 0
@@ -112,6 +138,15 @@ while True:
     spider_sign = False
     rock_sign = False
     pen_before, pen = pen, None
+    grip_before, grip = grip, None
+    on_filters = False
+    tips = []  # index fingers that are pointing in Filters mode
+
+    # Filter the whole frame, but copy only the part inside the lens. Green border = held.
+    if lens is not None:
+        mask = cv2.fillPoly(np.zeros((height, width), np.uint8), [np.int32(lens)], 255)
+        frame = cv2.copyTo(FILTERS[lens_filter](frame), mask, frame)
+        cv2.polylines(frame, [np.int32(lens)], True, (0, 200, 0) if grip_before else (255, 255, 255), 3)
 
     # Put the drawing on the video (black is skipped), then the button bar on top.
     frame = cv2.copyTo(imgCanvas, cv2.cvtColor(imgCanvas, cv2.COLOR_BGR2GRAY), frame)
@@ -124,6 +159,15 @@ while True:
         if drawing and color == drawcolor:
             cv2.rectangle(frame, (x + 20, 12), (x + 56, 48), (255, 255, 255), 3)
         cv2.putText(frame, name, (x + 70, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2)
+
+    # Filters menu on the right: green = on, red = off.
+    x = width - MENU_WIDTH
+    frame[BAR:BAR + BAR * len(MENU), x:] = 50
+    for i, name in enumerate(MENU):
+        y = BAR + i * BAR
+        color = (0, 200, 0) if filtering and name in ("Filters", lens_filter) else (60, 60, 200)
+        cv2.rectangle(frame, (x + 12, y + 12), (x + 48, y + 48), color, cv2.FILLED)
+        cv2.putText(frame, name, (x + 58, y + 38), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
 
     if results.multi_hand_landmarks:
         for row, (hand_landmarks, handedness) in enumerate(zip(results.multi_hand_landmarks, results.multi_handedness)):
@@ -150,9 +194,30 @@ while True:
                     # Switch once per press: the finger must leave for 1 second first.
                     if time.monotonic() - draw_pressed > 1:
                         drawing = not drawing
+                        filtering = False
                     draw_pressed = time.monotonic()
                 elif drawing:
                     drawcolor = color
+                continue
+
+            # The same for the Filters menu.
+            if finger_count[1:] == [1, 1, 0, 0] and x1 > width - MENU_WIDTH and BAR <= y1 < BAR + BAR * len(MENU):
+                name = MENU[y1 // BAR - 1]
+                if name == "Filters":
+                    on_filters = True
+                elif filtering:
+                    lens_filter = name
+                continue
+
+            # While filtering, "continue" skips everything below, also the drawing.
+            if filtering:
+                if finger_count == [0, 1, 0, 0, 0]:  # index = draw a shape (both hands = stretch)
+                    tips.append((x1, y1))
+                elif finger_count[:4] == [1, 1, 0, 0]:  # thumb + index = resize and rotate
+                    grip = [(x1, y1), (landmarks[4].x * width, landmarks[4].y * height)]
+                elif finger_count == [0, 0, 0, 0, 0]:  # fist = move (a far 2nd point: no turning)
+                    x2, y2 = landmarks[9].x * width, landmarks[9].y * height
+                    grip = [(x2, y2), (x2 + 1000, y2)]
                 continue
 
             # While drawing, "continue" skips all the counting and signs below.
@@ -212,6 +277,50 @@ while True:
                 cv2.putText(frame, letter, (x + 14, y + 37), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 3)
             cv2.putText(frame, label, (322, y + 37), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 0, 255), 3)
 
+    # Filters button: works after half a second, so passing over it does nothing.
+    if not on_filters:
+        filters_start = time.monotonic()
+    elif time.monotonic() - filters_start >= 0.5:
+        filtering = not filtering
+        drawing = False
+        filters_start = math.inf
+
+    if len(tips) == 2:
+        grip = tips
+        path = []
+    elif tips:
+        path.append(tips[0])
+        path_time = time.monotonic()
+        cv2.polylines(frame, [np.int32(path)], False, (255, 255, 255), 5)
+    # Finger away for half a second = shape finished. How much of its box does it fill?
+    # Rectangle = 100%, circle = 79%, triangle = 50%.
+    elif path and time.monotonic() - path_time > 0.5:
+        outline = cv2.convexHull(np.float32(path))
+        box = cv2.minAreaRect(outline)
+        area = cv2.contourArea(outline)
+        if area > 10000:  # ignore tiny shapes made by accident
+            filled = area / (box[1][0] * box[1][1])
+            if filled > 0.85:
+                lens = cv2.boxPoints(box)
+            elif filled > 0.65:
+                radius = int(math.sqrt(area / math.pi))
+                lens = cv2.ellipse2Poly(np.int32(box[0]), (radius, radius), 0, 0, 360, 5)
+            else:
+                lens = cv2.minEnclosingTriangle(outline)[1]
+            lens = np.float32(lens).reshape(-1, 1, 2)
+        path = []
+
+    # Move, turn and resize the lens just like the 2 grip points did since the last frame.
+    # A point that jumps over 200 pixels is another finger or a mistake, so it is ignored.
+    if lens is not None and not path and grip and grip_before:
+        if max(math.dist(grip[0], grip_before[0]), math.dist(grip[1], grip_before[1])) < 200:
+            new, old = np.subtract(*grip), np.subtract(*grip_before)
+            turn = math.degrees(math.atan2(*new) - math.atan2(*old))
+            resize = math.hypot(*new) / max(math.hypot(*old), 1)
+            move = cv2.getRotationMatrix2D(lens.mean(axis=(0, 1)).tolist(), turn, resize)
+            move[:, 2] += np.mean(grip, axis=0) - np.mean(grip_before, axis=0)
+            lens = cv2.transform(lens, move)
+
     # The sign only starts the GIF. Holding it does not restart the GIF.
     if spider_sign and not spider_before and gif_start is None:
         gif_start = time.monotonic()
@@ -240,12 +349,12 @@ while True:
             gif_start = None
 
     cv2.putText(
-        frame, "Drawing" if drawing else f"Fingers: {total_fingers}", (15, BAR + 70),
+        frame, "Filters" if filtering else "Drawing" if drawing else f"Fingers: {total_fingers}", (15, BAR + 70),
         cv2.FONT_HERSHEY_SIMPLEX, 1.8, (0, 255, 0), 4
     )
 
     if show_legend:
-        legend = DRAW_LEGEND if drawing else SIGNS_LEGEND
+        legend = FILTER_LEGEND if filtering else DRAW_LEGEND if drawing else SIGNS_LEGEND
         top = height - 30 * len(legend) - 15
         frame[top:, :630] //= 3  # darken the corner so the text is readable
         for i, line in enumerate(legend):
@@ -274,6 +383,7 @@ while True:
                               cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
     if key == ord("c"):
         imgCanvas[:] = 0
+        lens = None
     if key == ord("l"):
         show_legend = not show_legend
     # Quit with Q, ESC (27) or the window's X button.
